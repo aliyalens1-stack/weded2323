@@ -11,8 +11,8 @@
 | backend | 8001 | ✅ RUNNING | `uvicorn server:app --host 0.0.0.0 --port 8001` |
 | expo (mobile) | 3000 | ✅ RUNNING | `yarn expo start --tunnel --port 3000` |
 | mongodb | 27017 | ✅ RUNNING | local mongod |
-| web-app (Vite) | 3002 | ❌ не запущена (не входит в текущий pod) |
-| admin (Vite) | 3003 | ❌ не запущена (не входит в текущий pod) |
+| web-app (Vite SPA) | static → backend | ✅ DEPLOYED | `yarn build` → `/app/web-app/dist` → FastAPI static на `/api/web-app/*` |
+| admin (Vite SPA) | static → backend | ✅ DEPLOYED | `yarn build` → `/app/admin/dist` → FastAPI static на `/api/admin-panel/*` |
 | redis | 6379 | ❌ отсутствует — orchestrator в NO-OP fallback |
 
 ## Ключевые endpoints (verified 200 OK)
