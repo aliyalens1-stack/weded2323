@@ -69,14 +69,104 @@ router = APIRouter(prefix="/api/inspections", tags=["inspections:v2"])
 # ---------- Canonical schema (UX-3A template) -----------------------------
 
 # Each item defines: id, label (i18n key suffix), requiredMedia flag.
-# 7 sections × ~9 items ≈ ~60 points. Inspector can mark `na` when an item
+# 9 sections × ~8 items ≈ ~73 points. Inspector can mark `na` when an item
 # doesn't apply (e.g. EV has no engine oil leak); `na` is not counted in the score.
+#
+# 📜 Schema v2 (additive, backward-compatible with v1 reports in DB):
+#   • inputType (optional, defaults to "status_note"):
+#       "status_note"  — classic ok/warning/critical + note + media (legacy default)
+#       "text"         — free text (note is the value)
+#       "date"         — ISO date string (YYYY-MM-DD)
+#       "number"       — numeric value
+#       "bool"         — yes/no (with optional note for the "no" case)
+#       "enum"         — pick-one from inputSpec.options[]
+#       "panel_map"    — measurements per body panel (paint thickness µm)
+#       "per_corner"   — measurements per wheel corner FL/FR/RL/RR
+#       "fluid_level"  — multi-fluid Min/Mitte/Max (per PDF AutoKaufCheck)
+#   • inputSpec (optional) — type-specific schema (panels list, fluid list,
+#     enum options, unit, expected range, etc.)
+#   • value (in state) — polymorphic, depends on inputType. For backward-
+#     compat, status/note/media remain on every item regardless of inputType.
+
+# AutoKaufCheck (DE) panel coverage — 12 measurement points
+_PAINT_PANELS = [
+    {"id": "roof",              "label": "Dach (Roof)"},
+    {"id": "hood",              "label": "Motorhaube (Hood)"},
+    {"id": "tailgate",          "label": "Heckklappe (Tailgate)"},
+    {"id": "door_fl",           "label": "Fahrertür (Driver door)"},
+    {"id": "door_fr",           "label": "Beifahrertür (Passenger door)"},
+    {"id": "door_rl",           "label": "Türe hinten links (Rear left door)"},
+    {"id": "door_rr",           "label": "Türe hinten rechts (Rear right door)"},
+    {"id": "fender_fl",         "label": "Kotflügel vorne links (Front L fender)"},
+    {"id": "fender_fr",         "label": "Kotflügel vorne rechts (Front R fender)"},
+    {"id": "quarter_rl",        "label": "Seitenteil hinten links (Rear L quarter)"},
+    {"id": "quarter_rr",        "label": "Seitenteil hinten rechts (Rear R quarter)"},
+    {"id": "trunk_floor",       "label": "Kofferraumboden (Trunk floor)"},
+]
+
+# AutoKaufCheck (DE) fluid coverage — 4 fluids
+_FLUIDS = [
+    {"id": "engine_oil",     "label": "Motoröl (Engine oil)"},
+    {"id": "brake_fluid",    "label": "Bremsflüssigkeit (Brake fluid)"},
+    {"id": "coolant",        "label": "Kühlmittel (Coolant)"},
+    {"id": "hydraulic",      "label": "Hydrauliköl (Hydraulic / power-steering)"},
+]
+_FLUID_LEVELS = ["min", "mid", "max"]  # < min → warning; > max → warning
+
+# Per-corner labels (FL/FR/RL/RR) — used for tires + brakes
+_CORNERS = [
+    {"id": "fl", "label": "Vorne links (Front L)"},
+    {"id": "fr", "label": "Vorne rechts (Front R)"},
+    {"id": "rl", "label": "Hinten links (Rear L)"},
+    {"id": "rr", "label": "Hinten rechts (Rear R)"},
+]
+
+# Interior/exterior overall condition (DE PDF: Einwandfrei / Leicht / Stark)
+_CONDITION_3LEVEL = [
+    {"id": "perfect",          "label": "Einwandfrei (Perfect)"},
+    {"id": "lightly_used",     "label": "Leicht beansprucht (Lightly used)"},
+    {"id": "heavily_used",     "label": "Stark beansprucht (Heavily used)"},
+]
+
+
 SECTIONS_TEMPLATE: list[dict[str, Any]] = [
+    # ─────────────────────────────────────────────────────────────────────
+    # NEW (UX-3B / AutoKaufCheck parity) — vehicle identity & paperwork
+    # captured up-front as structured fields, not just text notes.
+    # ─────────────────────────────────────────────────────────────────────
+    {
+        "id": "vehicle_info", "title": "Vehicle Information",
+        "items": [
+            {"id": "first_registration",  "label": "First registration date (Erstzulassung)",
+             "inputType": "date",   "requiredMedia": False, "captureContext": "document"},
+            {"id": "keys_count",          "label": "Number of keys (Anzahl Schlüssel)",
+             "inputType": "number", "inputSpec": {"min": 0, "max": 6, "step": 1},
+             "requiredMedia": True, "captureContext": "document"},
+            {"id": "last_service_date",   "label": "Last service date (Letzter Service)",
+             "inputType": "date",   "requiredMedia": False, "captureContext": "document"},
+            {"id": "hu_due_date",         "label": "HU / TÜV due date (HU fällig am)",
+             "inputType": "date",   "requiredMedia": False, "captureContext": "document"},
+            {"id": "reimport_flag",       "label": "Reimport vehicle (Reimportfahrzeug)",
+             "inputType": "bool",   "requiredMedia": False, "captureContext": "document"},
+            {"id": "serviceheft_photo",   "label": "Service booklet photo (Serviceheft)",
+             "inputType": "status_note", "requiredMedia": True, "captureContext": "document"},
+        ],
+    },
     {
         "id": "exterior", "title": "Exterior",
         "items": [
             {"id": "body_panels",      "label": "Body panel alignment & gaps", "requiredMedia": True,  "captureContext": "damage"},
-            {"id": "paint_thickness",  "label": "Paint thickness uniform",     "requiredMedia": True,  "captureContext": "exterior"},
+            {"id": "paint_thickness",  "label": "Paint thickness per panel (Lackwerte µm)",
+             "inputType": "panel_map",
+             "inputSpec": {"unit": "µm", "panels": _PAINT_PANELS,
+                           "expected_range": [80, 200], "warn_above": 250},
+             "requiredMedia": True,  "captureContext": "exterior"},
+            {"id": "exterior_condition_rating", "label": "Overall exterior condition (Zustand Aussen)",
+             "inputType": "enum", "inputSpec": {"options": _CONDITION_3LEVEL},
+             "requiredMedia": False, "captureContext": "exterior"},
+            {"id": "damage_map_notes", "label": "Damage map — locations & severity (Schäden)",
+             "inputType": "text", "inputSpec": {"placeholder": "e.g. FL door — scratch 5cm, hood — small dent"},
+             "requiredMedia": False, "captureContext": "damage"},
             {"id": "rust",             "label": "No rust / corrosion",          "requiredMedia": False, "captureContext": "damage"},
             {"id": "windshield",       "label": "Windshield & windows",         "requiredMedia": False, "captureContext": "exterior"},
             {"id": "lights",           "label": "Headlights / taillights work", "requiredMedia": False, "captureContext": "exterior"},
@@ -91,6 +181,9 @@ SECTIONS_TEMPLATE: list[dict[str, Any]] = [
     {
         "id": "interior", "title": "Interior",
         "items": [
+            {"id": "interior_condition_rating", "label": "Overall interior condition (Zustand Innenraum)",
+             "inputType": "enum", "inputSpec": {"options": _CONDITION_3LEVEL},
+             "requiredMedia": False, "captureContext": "interior"},
             {"id": "seats",        "label": "Seats wear & function",  "requiredMedia": True,  "captureContext": "interior"},
             {"id": "upholstery",   "label": "Upholstery condition",   "requiredMedia": False, "captureContext": "interior"},
             {"id": "dashboard",    "label": "Dashboard intact",       "requiredMedia": True,  "captureContext": "interior"},
@@ -108,13 +201,18 @@ SECTIONS_TEMPLATE: list[dict[str, Any]] = [
             {"id": "engine_bay",      "label": "Engine bay clean & dry",     "requiredMedia": True,  "captureContext": "engine"},
             {"id": "oil_leak",        "label": "No oil leaks",               "requiredMedia": True,  "captureContext": "engine"},
             {"id": "coolant_leak",    "label": "No coolant leaks",           "requiredMedia": True,  "captureContext": "engine"},
-            {"id": "fluids_level",    "label": "Fluids at proper level",     "requiredMedia": False, "captureContext": "engine"},
+            {"id": "fluids_level",    "label": "Fluid levels (Flüssigkeiten Min/Mitte/Max)",
+             "inputType": "fluid_level",
+             "inputSpec": {"fluids": _FLUIDS, "levels": _FLUID_LEVELS},
+             "requiredMedia": False, "captureContext": "engine"},
             {"id": "cold_start",      "label": "Cold start clean (no smoke)","requiredMedia": True,  "captureContext": "engine"},
             {"id": "noises",          "label": "No abnormal noises",         "requiredMedia": False, "captureContext": "engine"},
             {"id": "belt_hoses",      "label": "Belts & hoses condition",    "requiredMedia": False, "captureContext": "engine"},
             {"id": "air_filter",      "label": "Air filter condition",       "requiredMedia": False, "captureContext": "engine"},
             {"id": "exhaust_smoke",   "label": "Exhaust smoke (idle & rev)", "requiredMedia": True,  "captureContext": "engine"},
             {"id": "engine_mounts",   "label": "Engine mounts intact",       "requiredMedia": False, "captureContext": "engine"},
+            {"id": "clutch_check",    "label": "Clutch (Kupplung) operation",      "requiredMedia": False, "captureContext": "engine"},
+            {"id": "differential_check", "label": "Differential — no whine / leak", "requiredMedia": False, "captureContext": "engine"},
         ],
     },
     {
@@ -123,9 +221,21 @@ SECTIONS_TEMPLATE: list[dict[str, Any]] = [
             {"id": "shocks",         "label": "Shock absorbers OK",         "requiredMedia": False, "captureContext": "general"},
             {"id": "steering",       "label": "Steering response",          "requiredMedia": False, "captureContext": "general"},
             {"id": "brake_discs",    "label": "Brake discs condition",      "requiredMedia": True,  "captureContext": "general"},
-            {"id": "brake_pads",     "label": "Brake pads thickness",       "requiredMedia": True,  "captureContext": "general"},
-            {"id": "tires_tread",    "label": "Tires tread depth",          "requiredMedia": True,  "captureContext": "tire"},
-            {"id": "tires_age",      "label": "Tires age & wear pattern",   "requiredMedia": True,  "captureContext": "tire"},
+            {"id": "brake_pads",     "label": "Brake pads thickness per corner",
+             "inputType": "per_corner",
+             "inputSpec": {"corners": _CORNERS, "field": "pad_pct", "unit": "%",
+                           "warn_below": 30, "critical_below": 15},
+             "requiredMedia": True,  "captureContext": "general"},
+            {"id": "tires_tread",    "label": "Tires tread depth per corner",
+             "inputType": "per_corner",
+             "inputSpec": {"corners": _CORNERS, "field": "tread_pct", "unit": "%",
+                           "warn_below": 30, "critical_below": 15},
+             "requiredMedia": True,  "captureContext": "tire"},
+            {"id": "tires_age",      "label": "Tires DOT code per corner (age)",
+             "inputType": "per_corner",
+             "inputSpec": {"corners": _CORNERS, "field": "dot_code", "format": "DOT WWYY",
+                           "warn_age_years": 6, "critical_age_years": 10},
+             "requiredMedia": True,  "captureContext": "tire"},
             {"id": "parking_brake",  "label": "Parking brake holds",        "requiredMedia": False, "captureContext": "general"},
             {"id": "wheel_bearings", "label": "Wheel bearings (no play/noise)", "requiredMedia": False, "captureContext": "general"},
             {"id": "abs_esp_warn",   "label": "No ABS / ESP warning",       "requiredMedia": True,  "captureContext": "interior"},
@@ -145,6 +255,8 @@ SECTIONS_TEMPLATE: list[dict[str, Any]] = [
     {
         "id": "test_drive", "title": "Test Drive",
         "items": [
+            {"id": "test_drive_done", "label": "Test drive performed (Probefahrt gemacht?)",
+             "inputType": "bool", "requiredMedia": False, "captureContext": "general"},
             {"id": "gearbox",         "label": "Gearbox smooth (all gears)",          "requiredMedia": False, "captureContext": "general"},
             {"id": "acceleration",    "label": "Acceleration normal",                 "requiredMedia": False, "captureContext": "general"},
             {"id": "braking",         "label": "Braking even & predictable",          "requiredMedia": False, "captureContext": "general"},
@@ -167,6 +279,21 @@ SECTIONS_TEMPLATE: list[dict[str, Any]] = [
             {"id": "recall_check",     "label": "No outstanding recalls",     "requiredMedia": False, "captureContext": "document"},
         ],
     },
+    # ─────────────────────────────────────────────────────────────────────
+    # NEW — free-text capture for items that don't fit anywhere else
+    # (Sonstige technische Mängel + Zusatzinformationen from AutoKaufCheck)
+    # ─────────────────────────────────────────────────────────────────────
+    {
+        "id": "additional_notes", "title": "Additional Notes",
+        "items": [
+            {"id": "other_technical_defects", "label": "Other technical defects (Sonstige technische Mängel)",
+             "inputType": "text", "inputSpec": {"placeholder": "Anything not covered above…", "multiline": True},
+             "requiredMedia": False, "captureContext": "general"},
+            {"id": "additional_info",         "label": "Additional information (Zusatzinformationen)",
+             "inputType": "text", "inputSpec": {"placeholder": "History, owner comments, paperwork notes…", "multiline": True},
+             "requiredMedia": False, "captureContext": "general"},
+        ],
+    },
 ]
 
 
@@ -175,12 +302,15 @@ def _new_template() -> list[dict[str, Any]]:
     UX-4C — persist `captureContext` in item state so that the
     required-context enforcement layer (soft/hard) can validate against the
     actual evidence context at submit time without re-reading the template.
+    UX-3B — also persist `inputType`, `inputSpec` and (initially-None) `value`
+    so typed inputs (date / number / panel_map / per_corner / fluid_level …)
+    survive the round-trip without re-querying the template at every read.
     """
     sections = []
     for s in SECTIONS_TEMPLATE:
         items = []
         for it in s["items"]:
-            items.append({
+            state = {
                 "id": it["id"],
                 "label": it["label"],
                 "status": "pending",
@@ -188,7 +318,14 @@ def _new_template() -> list[dict[str, Any]]:
                 "media": [],
                 "requiredMedia": bool(it.get("requiredMedia", False)),
                 "captureContext": it.get("captureContext"),
-            })
+            }
+            input_type = it.get("inputType")
+            if input_type:
+                state["inputType"] = input_type
+                if it.get("inputSpec") is not None:
+                    state["inputSpec"] = it["inputSpec"]
+                state["value"] = None  # filled in via PATCH item
+            items.append(state)
         sections.append({"id": s["id"], "title": s["title"], "items": items})
     return sections
 
@@ -305,6 +442,86 @@ async def _compute_evidence_gaps(
 
 # ---------- Scoring -------------------------------------------------------
 
+def _derive_status_from_value(
+    input_type: Optional[str],
+    spec: dict[str, Any],
+    value: Any,
+) -> Optional[str]:
+    """UX-3B — Map a typed value to ok/warning/critical when the inspector
+    didn't override the status explicitly.
+
+    Returns:
+        "ok" / "warning" / "critical" — derived from value + spec thresholds
+        "ok" — for items where presence of any value is enough (date/text/bool/enum:perfect)
+        None — when we can't derive (let it stay 'pending')
+
+    Conservative: when in doubt, return None — inspector will set status.
+    """
+    if value is None:
+        return None
+    try:
+        if input_type in ("text", "date"):
+            # Presence is enough — inspector can override.
+            return "ok"
+        if input_type == "number":
+            return "ok"
+        if input_type == "bool":
+            return "ok"
+        if input_type == "enum":
+            # Map 3-level condition rating to status
+            if value == "perfect":
+                return "ok"
+            if value == "lightly_used":
+                return "warning"
+            if value == "heavily_used":
+                return "critical"
+            return "ok"
+        if input_type == "panel_map":
+            # Any panel > warn_above (e.g. 250µm) → warning (likely repainted)
+            warn_above = spec.get("warn_above", 250)
+            if isinstance(value, dict):
+                for v in value.values():
+                    try:
+                        if v is not None and float(v) > warn_above:
+                            return "warning"
+                    except (TypeError, ValueError):
+                        continue
+            return "ok"
+        if input_type == "per_corner":
+            field = spec.get("field")
+            warn_below = spec.get("warn_below")
+            critical_below = spec.get("critical_below")
+            if isinstance(value, dict):
+                worst = "ok"
+                for corner_val in value.values():
+                    # corner_val can be either raw number or {field: number, ...}
+                    v = corner_val
+                    if isinstance(corner_val, dict) and field:
+                        v = corner_val.get(field)
+                    try:
+                        if v is None:
+                            continue
+                        f = float(v)
+                        if critical_below is not None and f < critical_below:
+                            return "critical"
+                        if warn_below is not None and f < warn_below:
+                            worst = "warning"
+                    except (TypeError, ValueError):
+                        continue
+                return worst
+            return "ok"
+        if input_type == "fluid_level":
+            # Any fluid at "min" → warning (top up required); all "mid" / "max" → ok
+            if isinstance(value, dict):
+                for lvl in value.values():
+                    if lvl == "min":
+                        return "warning"
+            return "ok"
+    except Exception:
+        return None
+    return None
+
+
 def _compute_summary(sections: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate item statuses → overallScore (0-10), recommendation, criticals.
 
@@ -397,6 +614,16 @@ class ItemUpdateBody(BaseModel):
     note: Optional[str] = Field(default=None, max_length=2000)
     addMediaIds: Optional[List[str]] = None
     removeMediaIds: Optional[List[str]] = None
+    # UX-3B — polymorphic value for typed inputs:
+    #   date          → "YYYY-MM-DD"
+    #   number / bool → raw number/bool
+    #   enum          → option id string
+    #   text          → string
+    #   panel_map     → {panelId: µm_number, ...}
+    #   per_corner    → {fl: <value>, fr: <value>, rl: <value>, rr: <value>}
+    #   fluid_level   → {fluidId: "min"|"mid"|"max", ...}
+    # We accept Any here and let frontend + scoring helper handle shape.
+    value: Optional[Any] = None
 
 
 class MediaQuality(BaseModel):
@@ -568,6 +795,18 @@ async def update_item(
                 it["status"] = body.status
             if body.note is not None:
                 it["note"] = body.note.strip() or None
+            if body.value is not None:
+                # UX-3B — accept polymorphic typed value.
+                it["value"] = body.value
+                # Auto-derive status from value when inspector didn't explicitly set it.
+                # Only fires for items declaring an inputType AND when status is still
+                # 'pending'. Inspector can always override afterwards.
+                if it.get("status") == "pending" and it.get("inputType"):
+                    derived = _derive_status_from_value(it.get("inputType"),
+                                                        it.get("inputSpec") or {},
+                                                        body.value)
+                    if derived:
+                        it["status"] = derived
             if body.addMediaIds:
                 for mid in body.addMediaIds:
                     if mid not in it["media"]:
