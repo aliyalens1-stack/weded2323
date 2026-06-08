@@ -145,7 +145,9 @@ SECTIONS_TEMPLATE: list[dict[str, Any]] = [
             {"id": "last_service_date",   "label": "Last service date (Letzter Service)",
              "inputType": "date",   "requiredMedia": False, "captureContext": "document"},
             {"id": "hu_due_date",         "label": "HU / TÜV due date (HU fällig am)",
-             "inputType": "date",   "requiredMedia": False, "captureContext": "document"},
+             "inputType": "date",
+             "inputSpec": {"proximity_check": True, "warn_within_days": 30},
+             "requiredMedia": False, "captureContext": "document"},
             {"id": "reimport_flag",       "label": "Reimport vehicle (Reimportfahrzeug)",
              "inputType": "bool",   "requiredMedia": False, "captureContext": "document"},
             {"id": "serviceheft_photo",   "label": "Service booklet photo (Serviceheft)",
@@ -442,6 +444,53 @@ async def _compute_evidence_gaps(
 
 # ---------- Scoring -------------------------------------------------------
 
+def _parse_dot_age_years(raw: Any) -> Optional[float]:
+    """Parse a tire DOT code string and return its age in years (float).
+
+    Accepted forms (case-insensitive, optional whitespace / "DOT" prefix):
+        "DOT 2418"   → week 24, year 2018
+        "2418"       → same
+        "DOT-2418"   → same
+        "  3221  "   → week 32, year 2021
+        "0119"       → week 01, year 2019
+
+    Returns None if the string can't be parsed (lets the inspector status stay
+    pending, never crashes on garbage input).
+    """
+    if raw is None:
+        return None
+    try:
+        import re
+        s = str(raw).strip().upper()
+        # Strip leading "DOT" + separators
+        m = re.search(r"(\d{4})\s*$", s)
+        if not m:
+            return None
+        digits = m.group(1)
+        week = int(digits[:2])
+        yy = int(digits[2:])
+        if not (1 <= week <= 53):
+            return None
+        # Two-digit year disambiguation: tires made before 2000 had 3-digit
+        # DOT codes — anything with 4 digits is post-2000 by convention.
+        year = 2000 + yy
+        from datetime import date as _d
+        today = _d.today()
+        # Approximate manufacturing date = monday of ISO week `week`
+        try:
+            manufactured = _d.fromisocalendar(year, week, 1)
+        except (ValueError, AttributeError):
+            # Python <3.8 or invalid ISO week
+            return None
+        delta_days = (today - manufactured).days
+        if delta_days < 0:
+            # Future-dated DOT (data-entry error) — treat as fresh
+            return 0.0
+        return round(delta_days / 365.25, 2)
+    except Exception:
+        return None
+
+
 def _derive_status_from_value(
     input_type: Optional[str],
     spec: dict[str, Any],
@@ -460,8 +509,25 @@ def _derive_status_from_value(
     if value is None:
         return None
     try:
-        if input_type in ("text", "date"):
-            # Presence is enough — inspector can override.
+        if input_type == "text":
+            return "ok"
+        if input_type == "date":
+            # UX-3B — date proximity check (e.g. HU/TÜV due date)
+            #   spec.proximity_check = true → critical if past, warning if <30d, ok if ≥30d ahead
+            if spec.get("proximity_check"):
+                try:
+                    from datetime import date, datetime as _dt
+                    today = date.today()
+                    due = _dt.strptime(str(value), "%Y-%m-%d").date()
+                    delta = (due - today).days
+                    warn_within = int(spec.get("warn_within_days", 30))
+                    if delta < 0:
+                        return "critical"
+                    if delta < warn_within:
+                        return "warning"
+                    return "ok"
+                except (TypeError, ValueError):
+                    return "ok"
             return "ok"
         if input_type == "number":
             return "ok"
@@ -491,13 +557,26 @@ def _derive_status_from_value(
             field = spec.get("field")
             warn_below = spec.get("warn_below")
             critical_below = spec.get("critical_below")
+            warn_age_years = spec.get("warn_age_years")
+            critical_age_years = spec.get("critical_age_years")
             if isinstance(value, dict):
                 worst = "ok"
                 for corner_val in value.values():
-                    # corner_val can be either raw number or {field: number, ...}
+                    # corner_val can be either raw number/string or {field: value, ...}
                     v = corner_val
                     if isinstance(corner_val, dict) and field:
                         v = corner_val.get(field)
+                    # DOT-code path: parse "DOT WWYY" or "WWYY" string → age in years
+                    if field == "dot_code" and v is not None:
+                        age = _parse_dot_age_years(v)
+                        if age is None:
+                            continue
+                        if critical_age_years is not None and age >= critical_age_years:
+                            return "critical"
+                        if warn_age_years is not None and age >= warn_age_years:
+                            worst = "warning"
+                        continue
+                    # Numeric path (tread%, pad%)
                     try:
                         if v is None:
                             continue
@@ -1480,12 +1559,20 @@ def _shape_customer_payload(report: dict) -> dict:
             if it["status"] == "pending":
                 continue
             mids = it.get("media") or []
-            items.append({
+            item_view = {
                 "id": it["id"], "label": it["label"], "status": it["status"],
                 "note": it.get("note"),
                 "mediaIds": mids,
                 "mediaCount": len(mids),
-            })
+            }
+            # UX-3B — pass typed inputs through to customer view / PDF.
+            if it.get("inputType"):
+                item_view["inputType"] = it["inputType"]
+                if it.get("inputSpec") is not None:
+                    item_view["inputSpec"] = it["inputSpec"]
+                if it.get("value") is not None:
+                    item_view["value"] = it["value"]
+            items.append(item_view)
             sec_media += len(mids)
             if it["status"] == "critical":
                 sec_criticals += 1

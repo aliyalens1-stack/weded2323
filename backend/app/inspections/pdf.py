@@ -441,6 +441,136 @@ def _interpretation_block(payload: dict, S: dict, lang: str) -> list:
     return [Paragraph(_t(lang, "key_observations"), S["interpHead"]), Spacer(1, 6), tbl]
 
 
+def _typed_value_block(item: dict, S: dict) -> list:
+    """UX-3B — Render typed value (panel_map / per_corner / fluid_level /
+    enum / date / number / bool / text) below the item header in the report
+    PDF. Returns [] for items with no `inputType` (legacy status_note).
+    """
+    input_type = item.get("inputType")
+    value = item.get("value")
+    if not input_type or value is None:
+        return []
+    spec = item.get("inputSpec") or {}
+    indent_style = ParagraphStyle("typedVal", parent=S["itemNote"], leftIndent=12, fontSize=8, textColor=BRAND_BLACK)
+
+    try:
+        if input_type == "panel_map":
+            panels = spec.get("panels") or []
+            warn_above = spec.get("warn_above", 250)
+            unit = spec.get("unit", "µm")
+            rows = [["Panel", f"Value ({unit})"]]
+            for p in panels:
+                pid = p.get("id")
+                label = p.get("label", pid)
+                v = value.get(pid) if isinstance(value, dict) else None
+                if v is None:
+                    cell = "—"
+                else:
+                    try:
+                        flag = " !" if float(v) > warn_above else ""
+                    except (TypeError, ValueError):
+                        flag = ""
+                    cell = f"{v}{flag}"
+                rows.append([label, cell])
+            tbl = Table(rows, colWidths=[90 * mm, 50 * mm])
+            tbl.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+                ("FONTNAME", (0, 0), (-1, 0), _FONT_BOLD),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+                ("GRID", (0, 0), (-1, -1), 0.3, BRAND_GRAY),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]))
+            return [Spacer(1, 2), tbl, Spacer(1, 4)]
+
+        if input_type == "per_corner":
+            corners = spec.get("corners") or []
+            field = spec.get("field", "value")
+            unit = spec.get("unit", "")
+            warn_below = spec.get("warn_below")
+            critical_below = spec.get("critical_below")
+            # Header row: corner labels
+            row_lbl = ["Corner"] + [c.get("label", c.get("id")) for c in corners]
+            row_val = [field if not unit else f"{field} ({unit})"]
+            for c in corners:
+                cv = value.get(c.get("id")) if isinstance(value, dict) else None
+                v = cv.get(field) if isinstance(cv, dict) else cv
+                if v is None:
+                    row_val.append("—")
+                else:
+                    flag = ""
+                    try:
+                        f = float(v)
+                        if critical_below is not None and f < critical_below:
+                            flag = " !!"
+                        elif warn_below is not None and f < warn_below:
+                            flag = " !"
+                    except (TypeError, ValueError):
+                        pass  # DOT-code string, no numeric flag
+                    row_val.append(f"{v}{flag}")
+            tbl = Table([row_lbl, row_val], colWidths=[34 * mm] + [27 * mm] * len(corners))
+            tbl.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+                ("FONTNAME", (0, 0), (-1, 0), _FONT_BOLD),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+                ("GRID", (0, 0), (-1, -1), 0.3, BRAND_GRAY),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]))
+            return [Spacer(1, 2), tbl, Spacer(1, 4)]
+
+        if input_type == "fluid_level":
+            fluids = spec.get("fluids") or []
+            rows = [["Fluid", "Level"]]
+            for f in fluids:
+                fid = f.get("id")
+                lvl = value.get(fid) if isinstance(value, dict) else None
+                flag = " !" if lvl == "min" else ""
+                rows.append([f.get("label", fid), f"{(lvl or '—').upper()}{flag}"])
+            tbl = Table(rows, colWidths=[90 * mm, 50 * mm])
+            tbl.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+                ("FONTNAME", (0, 0), (-1, 0), _FONT_BOLD),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+                ("GRID", (0, 0), (-1, -1), 0.3, BRAND_GRAY),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]))
+            return [Spacer(1, 2), tbl, Spacer(1, 4)]
+
+        if input_type == "enum":
+            opts = (spec.get("options") or [])
+            lbl_map = {o.get("id"): o.get("label", o.get("id")) for o in opts}
+            shown = lbl_map.get(value, str(value))
+            return [Paragraph(f"<b>→</b> {shown}", indent_style)]
+
+        if input_type == "date":
+            return [Paragraph(f"<b>📅</b> {value}", indent_style)]
+
+        if input_type == "number":
+            return [Paragraph(f"<b>#</b> {value}", indent_style)]
+
+        if input_type == "bool":
+            return [Paragraph(f"<b>{'✓ YES' if value else '✗ NO'}</b>", indent_style)]
+
+        if input_type == "text":
+            v = str(value).strip()
+            return [Paragraph(v, indent_style)] if v else []
+    except Exception as exc:
+        logger.warning(f"[pdf] typed value render failed for {item.get('id')}: {exc}")
+        return []
+    return []
+
+
 def _section_block(s: dict, S: dict, media_lookup: dict[str, dict], lang: str) -> list:
     sev = s.get("severity", "ok")
     color = SEV_COLORS.get(sev, SEV_COLORS["ok"])
@@ -515,6 +645,12 @@ def _section_block(s: dict, S: dict, media_lookup: dict[str, dict], lang: str) -
 
         if it.get("note"):
             blocks.append(Paragraph(f"<i>{it['note']}</i>", ParagraphStyle("note", parent=S["itemNote"], leftIndent=12)))
+
+        # UX-3B — typed value rendering (panel_map / per_corner / fluid_level / enum / date / bool / text)
+        typed_block = _typed_value_block(it, S)
+        if typed_block:
+            for el in typed_block:
+                blocks.append(el)
 
         # Photo grid (up to 4 thumbs per item, 36mm each)
         mids = it.get("mediaIds") or []

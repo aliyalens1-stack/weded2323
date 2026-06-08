@@ -26,6 +26,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useThemeContext } from '../../../src/context/ThemeContext';
 import { api } from '../../../src/services/api';
 import InspectionMediaThumb from '../../../src/components/InspectionMediaThumb';
+import TypedInput from '../../../src/components/inspection/TypedInput';
 
 // _internal/ modules — types, constants, pure helpers, styles.
 // See `_internal/types.ts` for the shared shape vocabulary.
@@ -243,7 +244,7 @@ export default function InspectionWorkflowScreen() {
     return t(key, { defaultValue: fallback }) as string;
   }
 
-  const patchItem = useCallback(async (sectionId: string, itemId: string, patch: Partial<Pick<Item, 'status' | 'note'>>) => {
+  const patchItem = useCallback(async (sectionId: string, itemId: string, patch: Partial<Pick<Item, 'status' | 'note'>> & { value?: any }) => {
     if (!report) return;
     const key = `${sectionId}/${itemId}`;
     setSavingItem(key);
@@ -1048,6 +1049,20 @@ export default function InspectionWorkflowScreen() {
                       {gapMsg}
                     </Text>
                   </View>
+                )}
+
+                <View style={styles.statusRow}>
+                  {/* UX-3B — typed input renderer (panel_map / per_corner / etc.) */}
+                  {it.inputType && it.inputType !== 'status_note' ? null : null}
+                </View>
+                {it.inputType && it.inputType !== 'status_note' && (
+                  <TypedInput
+                    inputType={it.inputType}
+                    inputSpec={it.inputSpec}
+                    value={it.value}
+                    colors={colors}
+                    onCommit={(next) => patchItem(activeSection.id, it.id, { value: next })}
+                  />
                 )}
 
                 <View style={styles.statusRow}>

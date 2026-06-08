@@ -8,6 +8,21 @@
 
 export type Status = 'pending' | 'ok' | 'warning' | 'critical' | 'na';
 
+// UX-3B — typed inputs (panel_map / per_corner / fluid_level / enum / date / number / bool / text).
+// When `inputType` is set, frontend renders a richer editor instead of just
+// the legacy ok/warning/critical buttons. Status is still present and gets
+// auto-derived server-side from `value` when not explicitly set.
+export type InputType =
+  | 'status_note'
+  | 'text'
+  | 'date'
+  | 'number'
+  | 'bool'
+  | 'enum'
+  | 'panel_map'
+  | 'per_corner'
+  | 'fluid_level';
+
 export type Item = {
   id: string;
   label: string;
@@ -16,6 +31,9 @@ export type Item = {
   media: string[];
   requiredMedia: boolean;
   captureContext?: string | null;
+  inputType?: InputType;
+  inputSpec?: any;
+  value?: any;
 };
 
 export type Section = { id: string; title: string; items: Item[] };
